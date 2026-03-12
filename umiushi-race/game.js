@@ -9,6 +9,7 @@ bgm.volume = BGM_MAX_VOLUME;
 let isBgmStarted = false;
 let isBgmFadingOut = false;
 let bgmFadeTimer = null;
+let hasUserInteracted = false;
 
 const umiushiImages = {
     player: new Image(),
@@ -21,16 +22,108 @@ umiushiImages.npc2.src = 'assets/rival2.png';
 
 let isGameOver = false;
 let umiushis = [];
+const COUNTDOWN_STEPS = ['3', '2', '1', 'スタート'];
+const COUNTDOWN_INTERVAL_MS = 1000;
+const START_TEXT_DURATION_MS = 700;
+const PLAYER_WOBBLE = 0.3;
+const PLAYER_BIG_WOBBLE_CHANCE = 0.015;
+const PLAYER_BIG_WOBBLE = 1.0;
+const PLAYER_SPEED = 0.36;
+const RIVAL_SPEED = 0.3;
+const RIVAL_PROFILES = {
+    npc1: {
+        speed: RIVAL_SPEED * 1.02,
+        goalAssist: 0.085,
+        centerPull: 0.045,
+        wobble: 0.11,
+        bigWobbleChance: 0.014,
+        bigWobble: 0.34,
+        zigzagAmp: 0.022,
+        zigzagFreq: 0.011,
+        zigzagPhase: 0.0
+    },
+    npc2: {
+        speed: RIVAL_SPEED * 1.00,
+        goalAssist: 0.075,
+        centerPull: 0.065,
+        wobble: 0.12,
+        bigWobbleChance: 0.015,
+        bigWobble: 0.30,
+        zigzagAmp: 0.028,
+        zigzagFreq: 0.015,
+        zigzagPhase: Math.PI * 0.5
+    }
+};
+let countdownText = COUNTDOWN_STEPS[0];
+let raceStarted = false;
+let countdownTimer = null;
+let countdownStartTimer = null;
+
+function createRaceRivalProfile(baseProfile) {
+    return {
+        speed: baseProfile.speed * (0.95 + Math.random() * 0.10),
+        goalAssist: baseProfile.goalAssist * (0.92 + Math.random() * 0.16),
+        centerPull: baseProfile.centerPull * (0.92 + Math.random() * 0.16),
+        wobble: baseProfile.wobble * (0.85 + Math.random() * 0.30),
+        bigWobbleChance: baseProfile.bigWobbleChance * (0.85 + Math.random() * 0.30),
+        bigWobble: baseProfile.bigWobble * (0.85 + Math.random() * 0.30),
+        zigzagAmp: baseProfile.zigzagAmp * (0.88 + Math.random() * 0.24),
+        zigzagFreq: baseProfile.zigzagFreq * (0.92 + Math.random() * 0.16),
+        zigzagPhase: baseProfile.zigzagPhase + (Math.random() - 0.5) * 0.4
+    };
+}
 
 function initUmiushis() {
+    const npc1Profile = createRaceRivalProfile(RIVAL_PROFILES.npc1);
+    const npc2Profile = createRaceRivalProfile(RIVAL_PROFILES.npc2);
+
     umiushis = [
-        { id: 'player', name: 'あなた', x: canvas.width / 2, y: canvas.height - 40, radius: 15, speed: 0.3, angle: -Math.PI / 2, status: 'racing' },
-        { id: 'npc1', name: '青いライバル', x: canvas.width / 4, y: canvas.height - 40, radius: 15, speed: 0.3, angle: -Math.PI / 2, status: 'racing' },
-        { id: 'npc2', name: '赤いライバル', x: canvas.width * 3 / 4, y: canvas.height - 40, radius: 15, speed: 0.3, angle: -Math.PI / 2, status: 'racing' }
+        { id: 'player', name: 'あなた', x: canvas.width / 2, y: canvas.height - 40, radius: 15, speed: PLAYER_SPEED, angle: -Math.PI / 2, status: 'racing' },
+        { id: 'npc1', name: '水色のライバル', x: canvas.width / 4, y: canvas.height - 40, radius: 15, speed: npc1Profile.speed, angle: -Math.PI / 2, status: 'racing', profile: npc1Profile },
+        { id: 'npc2', name: '黄色のライバル', x: canvas.width * 3 / 4, y: canvas.height - 40, radius: 15, speed: npc2Profile.speed, angle: -Math.PI / 2, status: 'racing', profile: npc2Profile }
     ];
 }
 
 initUmiushis();
+
+function clearCountdownTimer() {
+    if (countdownTimer === null) return;
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+}
+
+function clearCountdownStartTimer() {
+    if (countdownStartTimer === null) return;
+    clearTimeout(countdownStartTimer);
+    countdownStartTimer = null;
+}
+
+function startRaceCountdown() {
+    clearCountdownTimer();
+    clearCountdownStartTimer();
+    raceStarted = false;
+    countdownText = COUNTDOWN_STEPS[0];
+
+    let stepIndex = 0;
+    countdownTimer = setInterval(() => {
+        stepIndex += 1;
+
+        if (stepIndex < COUNTDOWN_STEPS.length) {
+            countdownText = COUNTDOWN_STEPS[stepIndex];
+            return;
+        }
+
+        clearCountdownTimer();
+        countdownStartTimer = setTimeout(() => {
+            countdownText = '';
+            raceStarted = true;
+            startBgmIfNeeded();
+            countdownStartTimer = null;
+        }, START_TEXT_DURATION_MS);
+    }, COUNTDOWN_INTERVAL_MS);
+}
+
+startRaceCountdown();
 
 function clearBgmFadeTimer() {
     if (bgmFadeTimer === null) return;
@@ -90,7 +183,7 @@ bgm.addEventListener('ended', () => {
 });
 
 function startBgmIfNeeded() {
-    if (isBgmStarted) return;
+    if (isBgmStarted || !raceStarted || !hasUserInteracted) return;
     bgm.volume = BGM_MAX_VOLUME;
     bgm.play().then(() => {
         isBgmStarted = true;
@@ -100,6 +193,7 @@ function startBgmIfNeeded() {
 }
 
 canvas.addEventListener('pointerdown', (e) => {
+    hasUserInteracted = true;
     startBgmIfNeeded();
     if (isGameOver) return;
 
@@ -117,34 +211,43 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 function update() {
-    if (isGameOver) return;
+    if (isGameOver || !raceStarted) return;
+    const nowMs = Date.now();
 
     umiushis.forEach(u => {
         if (u.status !== 'racing') return;
 
         if (u.id === 'player') {
-            u.angle += (Math.random() - 0.5) * 0.5;
-            if (Math.random() < 0.02) {
-                u.angle += (Math.random() - 0.5) * 1.6;
+            u.angle += (Math.random() - 0.5) * PLAYER_WOBBLE;
+            if (Math.random() < PLAYER_BIG_WOBBLE_CHANCE) {
+                u.angle += (Math.random() - 0.5) * PLAYER_BIG_WOBBLE;
             }
         } else {
-            // Rival wobble is slightly smaller so they move a bit straighter.
-            u.angle += (Math.random() - 0.5) * 0.12;
-            if (Math.random() < 0.01) {
-                u.angle += (Math.random() - 0.5) * 0.4;
+            const profile = u.profile || RIVAL_PROFILES[u.id];
+            // Keep rivals mostly pointing to the goal so they finish more often.
+            const towardGoal = -Math.PI / 2;
+            u.angle += (towardGoal - u.angle) * profile.goalAssist;
+            u.angle += Math.sin(nowMs * profile.zigzagFreq + profile.zigzagPhase) * profile.zigzagAmp;
+            u.angle += (Math.random() - 0.5) * profile.wobble;
+            if (Math.random() < profile.bigWobbleChance) {
+                u.angle += (Math.random() - 0.5) * profile.bigWobble;
             }
+
+            // Pull rivals gently toward center to reduce side outs.
+            const centerOffset = (canvas.width / 2 - u.x) / (canvas.width / 2);
+            u.angle += centerOffset * profile.centerPull;
         }
 
         let currentSpeed = u.speed;
         if (Math.random() < 0.01) {
-            currentSpeed = u.speed * 0.1;
+            currentSpeed = u.speed * (u.id === 'player' ? 0.2 : 0.1);
         }
 
         if (u.id !== 'player') {
             if (u.x < 60) {
-                u.angle += 0.2;
+                u.angle += 0.3;
             } else if (u.x > canvas.width - 60) {
-                u.angle -= 0.2;
+                u.angle -= 0.3;
             }
         }
 
@@ -248,11 +351,27 @@ function draw() {
 
         ctx.globalAlpha = 1.0;
     });
+
+    if (!raceStarted && countdownText) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = countdownText === 'スタート' ? 'bold 48px sans-serif' : 'bold 72px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(countdownText, canvas.width / 2, canvas.height / 2);
+    }
 }
 
 function resetGame() {
+    clearCountdownTimer();
+    clearCountdownStartTimer();
     initUmiushis();
     isGameOver = false;
+    countdownText = COUNTDOWN_STEPS[0];
+    raceStarted = false;
+    startRaceCountdown();
 }
 
 function loop() {
